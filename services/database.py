@@ -26,20 +26,29 @@ def init_db():
             found_date TEXT NOT NULL,
             storage_location TEXT NOT NULL,
             photo_filename TEXT,
+            lat REAL,
+            lng REAL,
             status TEXT NOT NULL DEFAULT '待認領'
                 CHECK(status IN ('待認領','已認領')),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )''')
+        # 自動檢查舊資料庫是否缺少 lat 與 lng 欄位，若缺少則自動補上
+        columns = [row['name'] for row in conn.execute('PRAGMA table_info(items)').fetchall()]
+        if 'lat' not in columns:
+            conn.execute('ALTER TABLE items ADD COLUMN lat REAL')
+        if 'lng' not in columns:
+            conn.execute('ALTER TABLE items ADD COLUMN lng REAL')
+
         conn.execute('CREATE INDEX IF NOT EXISTS idx_items_status ON items(status)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_items_category ON items(category)')
 
 
-def add_item(name, description, category, found_location, found_date, storage_location, photo_filename):
+def add_item(name, description, category, found_location, found_date, storage_location, photo_filename, lat=None, lng=None):
     with connect() as conn:
         cur = conn.execute('''INSERT INTO items
-            (name, description, category, found_location, found_date, storage_location, photo_filename)
-            VALUES (?, ?, ?, ?, ?, ?, ?)''',
-            (name, description, category, found_location, found_date, storage_location, photo_filename))
+            (name, description, category, found_location, found_date, storage_location, photo_filename, lat, lng)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+            (name, description, category, found_location, found_date, storage_location, photo_filename, lat, lng))
         return cur.lastrowid
 
 
