@@ -6,7 +6,7 @@ import folium
 import streamlit as st
 from streamlit_folium import st_folium
 from services.database import init_db, add_item, search_items, get_item, update_status
-from services.storage import save_photo, get_photo_path, remove_photo
+from services.storage import save_photo, get_photo_path, remove_photo, ALLOWED_EXTENSIONS
 
 st.set_page_config(page_title='LostLink | 校園失物招領', page_icon='🔎', layout='wide')
 init_db()
@@ -85,7 +85,7 @@ if page == '📷 通報拾獲':
         found_location = st.text_input('拾獲地點 *', value=default_loc, placeholder='例如：圖書館 2 樓', max_chars=200)
         found_date = st.date_input('拾獲日期 *', value=date.today(), max_value=date.today())
         storage_location = st.text_input('最後保管地點 *', placeholder='例如：圖書館 1 樓服務台（或同拾獲地點）', max_chars=200)
-        photo = st.file_uploader('物品照片 *（JPG/PNG/WebP，最多 5MB）', type=['jpg', 'jpeg', 'png', 'webp'])
+        photo = st.file_uploader('物品照片 *（JPG/JPEG、PNG、WebP，最多 5MB）', type=ALLOWED_EXTENSIONS)
         submitted = st.form_submit_button('提交通報', type='primary')
 
     if submitted:
