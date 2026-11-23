@@ -8,6 +8,19 @@ from streamlit_folium import st_folium
 from services.database import init_db, add_item, search_items, get_item, update_status
 from services.storage import save_photo, get_photo_path, remove_photo, ALLOWED_EXTENSIONS
 
+# 預設管理員密碼。部署到雲端時建議在 Streamlit secrets 或環境變數
+# LOSTLINK_ADMIN_PASSWORD 設定其他密碼來覆蓋它。
+DEFAULT_ADMIN_PASSWORD = 'NTHUwinsNYCU'
+
+
+def get_admin_password():
+    """依序讀取 Streamlit secrets、環境變數，最後才使用預設密碼。"""
+    try:
+        secret = st.secrets.get('LOSTLINK_ADMIN_PASSWORD')
+    except Exception:  # 沒有 secrets.toml 時 st.secrets 會拋出例外
+        secret = None
+    return secret or os.environ.get('LOSTLINK_ADMIN_PASSWORD') or DEFAULT_ADMIN_PASSWORD
+
 st.set_page_config(page_title='LostLink | 校園失物招領', page_icon='🔎', layout='wide')
 init_db()
 
@@ -169,12 +182,10 @@ elif page == '🔍 尋找失物':
 
 else:
     st.header('管理認領狀態')
-    st.warning('管理功能僅供管理員使用。請先設定 LOSTLINK_ADMIN_PASSWORD 環境變數。')
-    stored_password = os.environ.get('LOSTLINK_ADMIN_PASSWORD', '')
+    st.warning('管理功能僅供管理員使用。')
+    stored_password = get_admin_password()
     password = st.text_input('管理員密碼', type='password')
-    if not stored_password:
-        st.error('尚未設定管理密碼，因此管理功能已停用。')
-    elif password and hmac.compare_digest(password, stored_password):
+    if password and hmac.compare_digest(password.encode('utf-8'), stored_password.encode('utf-8')):
         item_id = st.number_input('案件編號', min_value=1, step=1)
         item = get_item(int(item_id))
         if not item:
