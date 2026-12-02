@@ -2,10 +2,15 @@
 from datetime import date
 import hmac
 import os
+import re
 import folium
 import streamlit as st
 from streamlit_folium import st_folium
-from services.database import init_db, add_item, search_items, get_item, update_status
+from services.database import (
+    init_db, add_item, search_items, get_item, update_status,
+    list_pending_items, is_pending, set_auction, remove_auction, list_auction_items,
+    add_order, list_orders, delete_order, confirm_sale, list_sales, utc_to_taipei,
+)
 from services.storage import save_photo, get_photo_path, remove_photo, ALLOWED_EXTENSIONS
 
 # 預設管理員密碼。部署到雲端時建議在 Streamlit secrets 或環境變數
@@ -50,7 +55,7 @@ NTHU_LANDMARKS = {
 st.title('🔎 LostLink')
 st.caption('校園失物招領 MVP · 讓失物更容易回家')
 st.info('這是本機課程示範版。請勿上傳含敏感個資的證件影像；正式公開前需要更完整的使用者驗證與管理制度。')
-page = st.sidebar.radio('功能選單', ['🔍 尋找失物', '📷 通報拾獲', '🔒 管理狀態'])
+page = st.sidebar.radio('功能選單', ['🔍 尋找失物', '📷 通報拾獲', '🛒 二手拍賣', '🔒 管理狀態'])
 
 if page == '📷 通報拾獲':
     st.header('通報拾獲物品')
@@ -172,6 +177,8 @@ elif page == '🔍 尋找失物':
                 st.write(f"**保管地點：** {item['storage_location']}")
                 if item['description']:
                     st.write(f"**描述：** {item['description']}")
+                if item.get('auction_price') is not None and item['status'] == '待認領':
+                    st.info(f"🏷️ 此物品目前也在二手拍賣區出售（NT$ {item['auction_price']}），失主仍可依規定領回。")
 
                 # 若有座標，提供 Google Maps 一鍵導航連結
                 if item.get('lat') is not None and item.get('lng') is not None:
@@ -180,22 +187,215 @@ elif page == '🔍 尋找失物':
 
                 st.caption('請前往保管地點，依現場人員規定確認所有權後領取。')
 
+
+elif page == '🛒 二手拍賣':
+    st.header('二手拍賣')
+    st.caption('長期無人認領的物品由管理員定價上架。送出購買意願後，管理員會參考下單時間決定成交對象並與您聯繫；'
+               '若失主在成交前領回物品，商品會自動下架。')
+    col1, col2 = st.columns([2, 1])
+    with col1:
+        auction_keyword = st.text_input('搜尋商品', placeholder='例如：水壺、外套')
+    with col2:
+        auction_category = st.selectbox('類別', ['全部'] + CATEGORIES, key='auction_category')
+
+    auction_items = list_auction_items(auction_keyword, auction_category)
+    st.write(f'目前有 {len(auction_items)} 件商品')
+    for item in auction_items:
+        with st.container(border=True):
+            left, right = st.columns([1, 3])
+            with left:
+                path = get_photo_path(item['photo_filename'])
+                if path:
+                    st.image(str(path), use_container_width=True)
+                else:
+                    st.caption('沒有可顯示的照片')
+            with right:
+                st.subheader(f"#{item['id']} {item['name']}")
+                st.markdown(f"### NT$ {item['auction_price']}")
+                st.write(f"**類別：** {item['category']} ｜ **取貨地點：** {item['storage_location']}")
+                if item['description']:
+                    st.write(f"**描述：** {item['description']}")
+                with st.expander('🛒 我想購買'):
+                    with st.form(f"order_{item['id']}", clear_on_submit=True):
+                        buyer_name = st.text_input('姓名 *', max_chars=50)
+                        buyer_phone = st.text_input('電話號碼 *', placeholder='例如：0912345678', max_chars=20)
+                        order_submitted = st.form_submit_button('送出購買意願', type='primary')
+                    if order_submitted:
+                        digits = re.sub(r'\D', '', buyer_phone)
+                        if not buyer_name.strip() or not buyer_phone.strip():
+                            st.error('請填寫姓名與電話號碼。')
+                        elif not re.fullmatch(r'[0-9+\-\s()]+', buyer_phone.strip()) or not 8 <= len(digits) <= 15:
+                            st.error('電話號碼格式不正確，請輸入 8 到 15 位數字。')
+                        else:
+                            try:
+                                add_order(item['id'], buyer_name, buyer_phone)
+                                st.success('已送出！管理員確認後會用電話與您聯繫。')
+                            except ValueError as exc:
+                                st.error(str(exc))
+
 else:
-    st.header('管理認領狀態')
+    st.header('管理員')
     st.warning('管理功能僅供管理員使用。')
     stored_password = get_admin_password()
     password = st.text_input('管理員密碼', type='password')
     if password and hmac.compare_digest(password.encode('utf-8'), stored_password.encode('utf-8')):
-        item_id = st.number_input('案件編號', min_value=1, step=1)
-        item = get_item(int(item_id))
-        if not item:
-            st.info('找不到這筆案件。')
-        else:
-            st.write(f"{item['name']}：目前狀態為 {item['status']}")
-            new_status = st.selectbox('更新狀態', ['待認領', '已認領'],
-                                      index=['待認領', '已認領'].index(item['status']))
-            if st.button('儲存狀態', type='primary'):
-                update_status(int(item_id), new_status)
-                st.success('狀態更新成功')
+
+        def open_case(case_id):
+            """列表中的「管理」按鈕：把案件編號填進上方搜尋框。"""
+            st.session_state.admin_case_query = str(case_id)
+            st.session_state.pop('confirm_order', None)
+
+        pending_items = list_pending_items()
+        if pending_items:
+            st.error(f'⏰ 有 {len(pending_items)} 件待處理案件（登記超過一年仍未認領），請至下方「待處理案件」查看。')
+
+        # --- 1. 以案件編號直接搜尋 ---
+        st.subheader('📋 案件管理')
+        query = st.text_input('輸入案件編號', key='admin_case_query', placeholder='例如：12 或 #12')
+        query = query.strip().lstrip('#').strip()
+        item = None
+        if query:
+            if not query.isdigit():
+                st.error('案件編號只能是數字。')
+            else:
+                item = get_item(int(query))
+                if not item:
+                    st.info(f'找不到案件 #{query}（可能不存在，或已在二手拍成交而刪除）。')
+
+        if item:
+            item_id = item['id']
+            with st.container(border=True):
+                left, right = st.columns([1, 3])
+                with left:
+                    path = get_photo_path(item['photo_filename'])
+                    if path:
+                        st.image(str(path), use_container_width=True)
+                with right:
+                    st.markdown(f"#### #{item_id} {item['name']}")
+                    st.write(f"**狀態：** {item['status']} ｜ **類別：** {item['category']}")
+                    st.write(f"**登記時間：** {utc_to_taipei(item['created_at'])} ｜ **保管地點：** {item['storage_location']}")
+                    if is_pending(item):
+                        st.warning('⏰ 待處理案件：此物品登記已超過一年仍未認領，可考慮上架二手拍。')
+
+                # 認領狀態
+                st.markdown('**認領狀態**')
+                c1, c2 = st.columns([3, 1])
+                with c1:
+                    new_status = st.selectbox('更新狀態', ['待認領', '已認領'],
+                                              index=['待認領', '已認領'].index(item['status']),
+                                              key=f'status_{item_id}', label_visibility='collapsed')
+                with c2:
+                    if st.button('儲存狀態', type='primary', key=f'save_status_{item_id}'):
+                        was_listed = item['auction_price'] is not None
+                        update_status(item_id, new_status)
+                        st.session_state.admin_flash = '狀態更新成功' + (
+                            '，已自動從二手拍下架。' if was_listed and new_status == '已認領' else '')
+                        st.rerun()
+
+                # 二手拍設定
+                st.markdown('**二手拍**')
+                if item['status'] != '待認領':
+                    st.caption('已認領的物品不能上架拍賣。')
+                elif item['auction_price'] is None:
+                    c1, c2 = st.columns([3, 1])
+                    with c1:
+                        price = st.number_input('定價（新台幣）', min_value=0, step=10, value=100,
+                                                key=f'price_new_{item_id}')
+                    with c2:
+                        st.write('')
+                        if st.button('上架二手拍', type='primary', key=f'list_{item_id}'):
+                            set_auction(item_id, int(price))
+                            st.session_state.admin_flash = f'已上架二手拍，定價 NT$ {int(price)}'
+                            st.rerun()
+                else:
+                    st.write(f"拍賣中，目前定價 **NT$ {item['auction_price']}**（上架時間：{item['auction_listed_at']}）")
+                    c1, c2, c3 = st.columns([2, 1, 1])
+                    with c1:
+                        price = st.number_input('修改定價（新台幣）', min_value=0, step=10,
+                                                value=int(item['auction_price']), key=f'price_edit_{item_id}')
+                    with c2:
+                        st.write('')
+                        if st.button('更新價格', key=f'reprice_{item_id}'):
+                            set_auction(item_id, int(price))
+                            st.session_state.admin_flash = f'價格已更新為 NT$ {int(price)}'
+                            st.rerun()
+                    with c3:
+                        st.write('')
+                        if st.button('下架', key=f'delist_{item_id}'):
+                            remove_auction(item_id)
+                            st.session_state.admin_flash = '已下架（此商品的下單紀錄也一併清除）'
+                            st.rerun()
+
+                    # 買家清單
+                    orders = list_orders(item_id)
+                    st.markdown(f'**買家清單（{len(orders)} 筆，依下單時間排序）**')
+                    if not orders:
+                        st.caption('目前還沒有人下單。')
+                    for n, order in enumerate(orders, start=1):
+                        oc1, oc2, oc3, oc4, oc5 = st.columns([0.5, 2, 2, 2.5, 2])
+                        oc1.write(f'{n}.')
+                        oc2.write(order['buyer_name'])
+                        oc3.write(order['buyer_phone'])
+                        oc4.write(f"🕒 {order['ordered_at']}")
+                        with oc5:
+                            b1, b2 = st.columns(2)
+                            if b1.button('成交', key=f"sell_{order['id']}", type='primary'):
+                                st.session_state.confirm_order = order['id']
+                            if b2.button('刪除', key=f"del_order_{order['id']}"):
+                                delete_order(order['id'])
+                                st.rerun()
+                        if st.session_state.get('confirm_order') == order['id']:
+                            st.warning(f"確定賣給 {order['buyer_name']}（{order['buyer_phone']}），"
+                                       f"NT$ {order['price']}？成交後此物品會從失物招領刪除，無法復原。")
+                            y, n_ = st.columns([1, 5])
+                            if y.button('確定成交', key=f"yes_{order['id']}", type='primary'):
+                                photo_filename = confirm_sale(order['id'])
+                                if photo_filename:
+                                    remove_photo(photo_filename)
+                                st.session_state.pop('confirm_order', None)
+                                st.session_state.admin_flash = f"#{item_id} 已成交，買家：{order['buyer_name']}"
+                                st.rerun()
+                            if n_.button('取消', key=f"no_{order['id']}"):
+                                st.session_state.pop('confirm_order', None)
+                                st.rerun()
+
+        flash = st.session_state.pop('admin_flash', None)
+        if flash:
+            st.success(flash)
+
+        # --- 2. 各種清單 ---
+        auction_items = list_auction_items()
+        sales = list_sales()
+        tab_pending, tab_auction, tab_sales = st.tabs([
+            f'⏰ 待處理案件（{len(pending_items)}）',
+            f'🏷️ 拍賣中（{len(auction_items)}）',
+            f'🧾 成交紀錄（{len(sales)}）',
+        ])
+        with tab_pending:
+            if not pending_items:
+                st.caption('目前沒有待處理案件。')
+            for p in pending_items:
+                c1, c2 = st.columns([5, 1])
+                c1.write(f"#{p['id']} {p['name']}（{p['category']}）· 登記於 {utc_to_taipei(p['created_at'])[:10]}")
+                c2.button('管理', key=f"open_p_{p['id']}", on_click=open_case, args=(p['id'],))
+        with tab_auction:
+            if not auction_items:
+                st.caption('目前沒有拍賣中的商品。')
+            for a in auction_items:
+                c1, c2 = st.columns([5, 1])
+                c1.write(f"#{a['id']} {a['name']} · NT$ {a['auction_price']} · 下單 {a['order_count']} 筆")
+                c2.button('管理', key=f"open_a_{a['id']}", on_click=open_case, args=(a['id'],))
+        with tab_sales:
+            if not sales:
+                st.caption('目前沒有成交紀錄。')
+            else:
+                st.dataframe(
+                    [{
+                        '案件編號': s['item_id'], '物品': s['item_name'], '價格': s['price'],
+                        '買家姓名': s['buyer_name'], '電話': s['buyer_phone'],
+                        '下單時間': s['ordered_at'], '成交時間': s['sold_at'],
+                    } for s in sales],
+                    use_container_width=True, hide_index=True,
+                )
     elif password:
         st.error('密碼錯誤')
