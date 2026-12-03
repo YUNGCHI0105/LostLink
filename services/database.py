@@ -85,6 +85,31 @@ def init_db():
         )''')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_orders_item ON auction_orders(item_id)')
 
+        # 討論區：貼文、回覆，以及兩者的附件圖片
+        conn.execute('''CREATE TABLE IF NOT EXISTS forum_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            author_name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )''')
+        conn.execute('''CREATE TABLE IF NOT EXISTS forum_replies (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post_id INTEGER NOT NULL REFERENCES forum_posts(id),
+            author_name TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )''')
+        # 每張圖片屬於一篇貼文（post_id）或一則回覆（reply_id），兩者只會有一個有值
+        conn.execute('''CREATE TABLE IF NOT EXISTS forum_photos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            post_id INTEGER REFERENCES forum_posts(id),
+            reply_id INTEGER REFERENCES forum_replies(id),
+            filename TEXT NOT NULL
+        )''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_replies_post ON forum_replies(post_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_photos_post ON forum_photos(post_id)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_photos_reply ON forum_photos(reply_id)')
+
         conn.execute('CREATE INDEX IF NOT EXISTS idx_items_status ON items(status)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_items_category ON items(category)')
 
@@ -261,3 +286,135 @@ def confirm_sale(order_id):
 def list_sales():
     with connect() as conn:
         return [dict(row) for row in conn.execute('SELECT * FROM auction_sales ORDER BY sold_at DESC, id DESC')]
+
+# ---------------------------------------------------------------------------
+# 討論區
+# ---------------------------------------------------------------------------
+
+FORUM_MAX_PHOTOS = 4
+
+
+def _clean_forum_input(author_name, content, photo_filenames):
+    author_name = (author_name or '').strip()
+    content = (content or '').strip()
+    photo_filenames = list(photo_filenames or [])
+    if not author_name:
+        raise ValueError('請填寫姓名')
+    if not content and not photo_filenames:
+        raise ValueError('請輸入內容或附上圖片')
+    if len(photo_filenames) > FORUM_MAX_PHOTOS:
+        raise ValueError(f'最多只能附 {FORUM_MAX_PHOTOS} 張圖片')
+    return author_name, content, photo_filenames
+
+
+def _attach_photos(conn, rows, key):
+    """把每筆貼文／回覆的圖片檔名放進 row['photos']。key 為 'post_id' 或 'reply_id'。"""
+    result = [dict(row) for row in rows]
+    if not result:
+        return result
+    ids = [r['id'] for r in result]
+    marks = ','.join('?' * len(ids))
+    photos = {}
+    for p in conn.execute(f'SELECT {key}, filename FROM forum_photos WHERE {key} IN ({marks}) ORDER BY id', ids):
+        photos.setdefault(p[key], []).append(p['filename'])
+    for r in result:
+        r['photos'] = photos.get(r['id'], [])
+    return result
+
+
+def add_post(author_name, content, photo_filenames=()):
+    author_name, content, photo_filenames = _clean_forum_input(author_name, content, photo_filenames)
+    with connect() as conn:
+        cur = conn.execute('INSERT INTO forum_posts (author_name, content, created_at) VALUES (?, ?, ?)',
+                           (author_name, content, now_taipei()))
+        post_id = cur.lastrowid
+        conn.executemany('INSERT INTO forum_photos (post_id, filename) VALUES (?, ?)',
+                         [(post_id, f) for f in photo_filenames])
+        return post_id
+
+
+def add_reply(post_id, author_name, content, photo_filenames=()):
+    author_name, content, photo_filenames = _clean_forum_input(author_name, content, photo_filenames)
+    with connect() as conn:
+        if not conn.execute('SELECT 1 FROM forum_posts WHERE id = ?', (post_id,)).fetchone():
+            raise ValueError('這篇貼文已不存在')
+        cur = conn.execute('INSERT INTO forum_replies (post_id, author_name, content, created_at) VALUES (?, ?, ?, ?)',
+                           (post_id, author_name, content, now_taipei()))
+        reply_id = cur.lastrowid
+        conn.executemany('INSERT INTO forum_photos (reply_id, filename) VALUES (?, ?)',
+                         [(reply_id, f) for f in photo_filenames])
+        return reply_id
+
+
+def list_posts(keyword=''):
+    """貼文列表（新到舊），關鍵字會比對內容與發文者姓名。"""
+    sql = ('SELECT p.*, (SELECT COUNT(*) FROM forum_replies r WHERE r.post_id = p.id) AS reply_count '
+           'FROM forum_posts p')
+    params = []
+    if keyword.strip():
+        sql += ' WHERE p.content LIKE ? OR p.author_name LIKE ?'
+        term = f'%{keyword.strip()}%'
+        params.extend([term] * 2)
+    sql += ' ORDER BY p.created_at DESC, p.id DESC'
+    with connect() as conn:
+        return _attach_photos(conn, conn.execute(sql, params).fetchall(), 'post_id')
+
+
+def get_post(post_id):
+    with connect() as conn:
+        rows = conn.execute('SELECT * FROM forum_posts WHERE id = ?', (post_id,)).fetchall()
+        rows = _attach_photos(conn, rows, 'post_id')
+        return rows[0] if rows else None
+
+
+def list_replies(post_id):
+    with connect() as conn:
+        rows = conn.execute('SELECT * FROM forum_replies WHERE post_id = ? ORDER BY created_at, id',
+                            (post_id,)).fetchall()
+        return _attach_photos(conn, rows, 'reply_id')
+
+
+def search_forum_by_author(name):
+    """管理員用：依發文者姓名（部分比對）找出貼文與回覆。
+
+    回傳 (posts, replies)；每則回覆會附上所屬貼文的內容與作者，方便辨識。
+    """
+    term = f'%{name.strip()}%'
+    with connect() as conn:
+        posts = conn.execute(
+            'SELECT p.*, (SELECT COUNT(*) FROM forum_replies r WHERE r.post_id = p.id) AS reply_count '
+            'FROM forum_posts p WHERE p.author_name LIKE ? ORDER BY p.created_at DESC, p.id DESC',
+            (term,)).fetchall()
+        replies = conn.execute(
+            'SELECT r.*, p.content AS post_content, p.author_name AS post_author '
+            'FROM forum_replies r JOIN forum_posts p ON p.id = r.post_id '
+            'WHERE r.author_name LIKE ? ORDER BY r.created_at DESC, r.id DESC',
+            (term,)).fetchall()
+        return _attach_photos(conn, posts, 'post_id'), _attach_photos(conn, replies, 'reply_id')
+
+
+def delete_reply(reply_id):
+    """刪除一則回覆，回傳它的圖片檔名讓呼叫端刪檔。找不到時回傳 None。"""
+    with connect() as conn:
+        if not conn.execute('SELECT 1 FROM forum_replies WHERE id = ?', (reply_id,)).fetchone():
+            return None
+        photos = [r['filename'] for r in
+                  conn.execute('SELECT filename FROM forum_photos WHERE reply_id = ?', (reply_id,))]
+        conn.execute('DELETE FROM forum_photos WHERE reply_id = ?', (reply_id,))
+        conn.execute('DELETE FROM forum_replies WHERE id = ?', (reply_id,))
+        return photos
+
+
+def delete_post(post_id):
+    """刪除貼文及底下所有回覆，回傳全部圖片檔名讓呼叫端刪檔。找不到時回傳 None。"""
+    with connect() as conn:
+        if not conn.execute('SELECT 1 FROM forum_posts WHERE id = ?', (post_id,)).fetchone():
+            return None
+        photos = [r['filename'] for r in conn.execute(
+            'SELECT filename FROM forum_photos WHERE post_id = ? '
+            'OR reply_id IN (SELECT id FROM forum_replies WHERE post_id = ?)', (post_id, post_id))]
+        conn.execute('DELETE FROM forum_photos WHERE post_id = ? '
+                     'OR reply_id IN (SELECT id FROM forum_replies WHERE post_id = ?)', (post_id, post_id))
+        conn.execute('DELETE FROM forum_replies WHERE post_id = ?', (post_id,))
+        conn.execute('DELETE FROM forum_posts WHERE id = ?', (post_id,))
+        return photos

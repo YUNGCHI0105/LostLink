@@ -10,6 +10,8 @@ from services.database import (
     init_db, add_item, search_items, get_item, update_status,
     list_pending_items, is_pending, set_auction, remove_auction, list_auction_items,
     add_order, list_orders, delete_order, confirm_sale, list_sales, utc_to_taipei,
+    add_post, add_reply, list_posts, list_replies, search_forum_by_author,
+    delete_post, delete_reply, FORUM_MAX_PHOTOS,
 )
 from services.storage import save_photo, get_photo_path, remove_photo, ALLOWED_EXTENSIONS
 
@@ -25,6 +27,77 @@ def get_admin_password():
     except Exception:  # 沒有 secrets.toml 時 st.secrets 會拋出例外
         secret = None
     return secret or os.environ.get('LOSTLINK_ADMIN_PASSWORD') or DEFAULT_ADMIN_PASSWORD
+
+
+
+def save_forum_photos(files):
+    """儲存討論區附件圖片；任何一張失敗就把已存的刪掉並拋出 ValueError。"""
+    files = list(files or [])
+    if len(files) > FORUM_MAX_PHOTOS:
+        raise ValueError(f'最多只能附 {FORUM_MAX_PHOTOS} 張圖片')
+    saved = []
+    try:
+        for f in files:
+            saved.append(save_photo(f))
+    except ValueError as exc:
+        for name in saved:
+            remove_photo(name)
+        raise ValueError(f'{f.name}：{exc}') from exc
+    return saved
+
+
+def md_escape(text):
+    """讓使用者輸入的文字照原樣顯示（不被當成 Markdown 語法），並保留換行。"""
+    escaped = re.sub(r'([\\`*_{}\[\]()#+\-.!|>~<:$])', r'\\\1', text)
+    return escaped.replace('\n', '  \n')
+
+
+def show_forum_entry(author, created_at, content, photos, extra=''):
+    """顯示一則貼文或回覆：作者、時間、內容、圖片。"""
+    st.markdown(f'**{md_escape(author)}** · :gray[{created_at}{extra}]')
+    if content:
+        st.markdown(md_escape(content))
+    show_forum_photos(photos)
+
+
+def show_forum_photos(filenames):
+    if not filenames:
+        return
+    # 至少切 3 欄，避免只有一張圖時被放大到整個版面寬
+    cols = st.columns(max(len(filenames), 3))
+    for col, name in zip(cols, filenames):
+        path = get_photo_path(name)
+        if path:
+            col.image(str(path), use_container_width=True)
+
+
+def submit_forum(author, content, files, post_id=None):
+    """發文或回覆（post_id 有值時為回覆）。成功回傳 True。"""
+    if not author.strip():
+        st.error('請填寫姓名。')
+        return False
+    if not content.strip() and not files:
+        st.error('請輸入內容或附上圖片。')
+        return False
+    try:
+        filenames = save_forum_photos(files)
+    except ValueError as exc:
+        st.error(f'圖片上傳失敗：{exc}')
+        return False
+    try:
+        if post_id is None:
+            add_post(author, content, filenames)
+        else:
+            add_reply(post_id, author, content, filenames)
+    except ValueError as exc:
+        for name in filenames:
+            remove_photo(name)
+        st.error(str(exc))
+        return False
+    # 記住姓名，下次發文／回覆自動帶入
+    st.session_state.forum_name = author.strip()
+    return True
+
 
 st.set_page_config(page_title='LostLink | 校園失物招領', page_icon='🔎', layout='wide')
 init_db()
@@ -55,7 +128,7 @@ NTHU_LANDMARKS = {
 st.title('🔎 LostLink')
 st.caption('校園失物招領 MVP · 讓失物更容易回家')
 st.info('這是本機課程示範版。請勿上傳含敏感個資的證件影像；正式公開前需要更完整的使用者驗證與管理制度。')
-page = st.sidebar.radio('功能選單', ['🔍 尋找失物', '📷 通報拾獲', '🛒 二手拍賣', '🔒 管理狀態'])
+page = st.sidebar.radio('功能選單', ['🔍 尋找失物', '📷 通報拾獲', '💬 討論區', '🛒 二手拍賣', '🔒 管理狀態'])
 
 if page == '📷 通報拾獲':
     st.header('通報拾獲物品')
@@ -186,6 +259,52 @@ elif page == '🔍 尋找失物':
                     st.link_button('🧭 開啟 Google Maps 導航前往位置', gmaps_url)
 
                 st.caption('請前往保管地點，依現場人員規定確認所有權後領取。')
+
+
+elif page == '💬 討論區':
+    st.header('討論區')
+    st.caption('遺失了東西、撿到東西不知道交給誰，或想確認某件物品是不是你的？都可以在這裡發問。'
+               '請勿張貼電話、學號、證件照片等個人資料，管理員會刪除不當留言。')
+
+    forum_flash = st.session_state.pop('forum_flash', None)
+    if forum_flash:
+        st.success(forum_flash)
+
+    with st.expander('✏️ 發表新貼文', expanded=False):
+        with st.form('new_post', clear_on_submit=True):
+            post_author = st.text_input('你的名字 *', value=st.session_state.get('forum_name', ''), max_chars=50)
+            post_content = st.text_area('內容', placeholder='例如：昨天下午在台達館 1 樓遺失一把藍色雨傘，有人看到嗎？',
+                                        max_chars=2000, height=120)
+            post_files = st.file_uploader(f'附加圖片（選填，最多 {FORUM_MAX_PHOTOS} 張，每張 5MB 內）',
+                                          type=ALLOWED_EXTENSIONS, accept_multiple_files=True)
+            post_submitted = st.form_submit_button('發佈', type='primary')
+        if post_submitted and submit_forum(post_author, post_content, post_files):
+            st.session_state.forum_flash = '發佈成功！'
+            st.rerun()
+
+    forum_keyword = st.text_input('搜尋貼文', placeholder='輸入關鍵字或發文者名字')
+    posts = list_posts(forum_keyword)
+    st.write(f'共 {len(posts)} 篇貼文')
+    for post in posts:
+        with st.container(border=True):
+            show_forum_entry(post['author_name'], post['created_at'], post['content'], post['photos'])
+
+            with st.expander(f"💬 回覆（{post['reply_count']}）"):
+                for reply in list_replies(post['id']):
+                    with st.container(border=True):
+                        show_forum_entry(reply['author_name'], reply['created_at'], reply['content'],
+                                         reply['photos'])
+                with st.form(f"reply_{post['id']}", clear_on_submit=True):
+                    reply_author = st.text_input('你的名字 *', value=st.session_state.get('forum_name', ''),
+                                                 max_chars=50, key=f"reply_author_{post['id']}")
+                    reply_content = st.text_area('回覆內容', max_chars=2000, key=f"reply_content_{post['id']}")
+                    reply_files = st.file_uploader(f'附加圖片（選填，最多 {FORUM_MAX_PHOTOS} 張）',
+                                                   type=ALLOWED_EXTENSIONS, accept_multiple_files=True,
+                                                   key=f"reply_files_{post['id']}")
+                    reply_submitted = st.form_submit_button('送出回覆')
+                if reply_submitted and submit_forum(reply_author, reply_content, reply_files, post_id=post['id']):
+                    st.session_state.forum_flash = '回覆成功！'
+                    st.rerun()
 
 
 elif page == '🛒 二手拍賣':
@@ -366,10 +485,11 @@ else:
         # --- 2. 各種清單 ---
         auction_items = list_auction_items()
         sales = list_sales()
-        tab_pending, tab_auction, tab_sales = st.tabs([
+        tab_pending, tab_auction, tab_sales, tab_forum = st.tabs([
             f'⏰ 待處理案件（{len(pending_items)}）',
             f'🏷️ 拍賣中（{len(auction_items)}）',
             f'🧾 成交紀錄（{len(sales)}）',
+            '💬 討論區留言管理',
         ])
         with tab_pending:
             if not pending_items:
@@ -397,5 +517,57 @@ else:
                     } for s in sales],
                     use_container_width=True, hide_index=True,
                 )
+        with tab_forum:
+            forum_admin_flash = st.session_state.pop('forum_admin_flash', None)
+            if forum_admin_flash:
+                st.success(forum_admin_flash)
+            author_query = st.text_input('輸入使用者名字（發文時填寫的名字，可輸入部分文字）',
+                                         key='admin_forum_query', placeholder='例如：王小明')
+            if not author_query.strip():
+                st.caption('輸入名字後，會列出這位使用者的所有貼文與回覆。')
+            else:
+                found_posts, found_replies = search_forum_by_author(author_query)
+                st.write(f'找到 {len(found_posts)} 篇貼文、{len(found_replies)} 則回覆')
+                pending_delete = st.session_state.get('confirm_forum_delete')
+
+                def forum_delete_row(kind, row_id, warning):
+                    """刪除按鈕＋二次確認。kind 為 'post' 或 'reply'。"""
+                    if pending_delete != (kind, row_id):
+                        if st.button('🗑️ 刪除', key=f'del_{kind}_{row_id}'):
+                            st.session_state.confirm_forum_delete = (kind, row_id)
+                            st.rerun()
+                        return
+                    st.warning(warning)
+                    y, n_ = st.columns([1, 5])
+                    if y.button('確定刪除', key=f'yes_{kind}_{row_id}', type='primary'):
+                        photos = delete_post(row_id) if kind == 'post' else delete_reply(row_id)
+                        for name in photos or []:
+                            remove_photo(name)
+                        st.session_state.pop('confirm_forum_delete', None)
+                        st.session_state.forum_admin_flash = '已刪除貼文及其所有回覆。' if kind == 'post' else '已刪除回覆。'
+                        st.rerun()
+                    if n_.button('取消', key=f'no_{kind}_{row_id}'):
+                        st.session_state.pop('confirm_forum_delete', None)
+                        st.rerun()
+
+                st.markdown('**貼文**')
+                if not found_posts:
+                    st.caption('沒有符合的貼文。')
+                for fp in found_posts:
+                    with st.container(border=True):
+                        show_forum_entry(fp['author_name'], fp['created_at'], fp['content'], fp['photos'],
+                                         extra=f" · 回覆 {fp['reply_count']} 則")
+                        forum_delete_row('post', fp['id'],
+                                         f"確定刪除這篇貼文？底下 {fp['reply_count']} 則回覆也會一起刪除，無法復原。")
+
+                st.markdown('**回覆**')
+                if not found_replies:
+                    st.caption('沒有符合的回覆。')
+                for fr in found_replies:
+                    with st.container(border=True):
+                        preview = fr['post_content'][:40] + ('…' if len(fr['post_content']) > 40 else '')
+                        st.caption(md_escape(f"回覆 {fr['post_author']} 的貼文：{preview or '（圖片貼文）'}"))
+                        show_forum_entry(fr['author_name'], fr['created_at'], fr['content'], fr['photos'])
+                        forum_delete_row('reply', fr['id'], '確定刪除這則回覆？無法復原。')
     elif password:
         st.error('密碼錯誤')
