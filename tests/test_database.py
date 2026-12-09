@@ -27,6 +27,22 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(database.search_items('耳機')), 0)
         self.assertEqual(len(database.search_items('耳機', status='已認領')), 1)
 
+    def test_stats(self):
+        empty = database.get_stats()
+        self.assertEqual(empty, {'unclaimed': 0, 'claimed': 0, 'new_this_week': 0,
+                                 'on_auction': 0, 'sold': 0, 'posts': 0})
+        a = database.add_item('耳機', '', '電子產品', '圖書館', '2026-10-26', '服務台', 'a.jpg')
+        b = database.add_item('水壺', '', '水壺餐具', '台達館', '2026-10-26', '服務台', 'b.jpg')
+        database.update_status(a, '已認領')
+        database.set_auction(b, 50)
+        database.add_post('小明', '有人撿到傘嗎')
+        stats = database.get_stats()
+        self.assertEqual(stats['unclaimed'], 1)
+        self.assertEqual(stats['claimed'], 1)
+        self.assertEqual(stats['new_this_week'], 2)
+        self.assertEqual(stats['on_auction'], 1)
+        self.assertEqual(stats['posts'], 1)
+
     def test_invalid_status(self):
         with self.assertRaises(ValueError):
             database.update_status(1, '不存在')
