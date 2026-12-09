@@ -76,14 +76,35 @@ class AuctionTests(unittest.TestCase):
         database.set_auction(self.item_id, 100)
         database.add_order(self.item_id, '王小明', '0912345678')
         second = database.add_order(self.item_id, '李小華', '0987654321')
-        photo = database.confirm_sale(second)
-        self.assertEqual(photo, 'a.jpg')
+        photos = database.confirm_sale(second)
+        self.assertEqual(photos, ['a.jpg'])
         self.assertIsNone(database.get_item(self.item_id))
         self.assertEqual(database.search_items('水壺', status='全部'), [])
         self.assertEqual(database.list_orders(self.item_id), [])
         sales = database.list_sales()
         self.assertEqual(sales[0]['buyer_name'], '李小華')
         self.assertEqual(sales[0]['price'], 100)
+
+    def test_item_multiple_photos(self):
+        item_id = database.add_item('外套', '', '衣物配件', '台達館', '2025-01-01', '服務台',
+                                    ['p1.jpg', 'p2.jpg', 'p3.jpg'])
+        item = database.get_item(item_id)
+        self.assertEqual(item['photos'], ['p1.jpg', 'p2.jpg', 'p3.jpg'])
+        self.assertEqual(item['photo_filename'], 'p1.jpg')
+        with self.assertRaises(ValueError):
+            database.add_item('外套', '', '衣物配件', '台達館', '2025-01-01', '服務台',
+                              ['x.jpg'] * (database.ITEM_MAX_PHOTOS + 1))
+        database.set_auction(item_id, 100)
+        order = database.add_order(item_id, '王小明', '0912345678')
+        self.assertEqual(database.confirm_sale(order), ['p1.jpg', 'p2.jpg', 'p3.jpg'])
+        with database.connect() as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM item_photos WHERE item_id = ?',
+                                          (item_id,)).fetchone()[0], 0)
+
+    def test_legacy_item_without_photo_rows(self):
+        with database.connect() as conn:
+            conn.execute('DELETE FROM item_photos WHERE item_id = ?', (self.item_id,))
+        self.assertEqual(database.get_item(self.item_id)['photos'], ['a.jpg'])
 
 
 if __name__ == '__main__':
