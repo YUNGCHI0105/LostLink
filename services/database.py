@@ -188,6 +188,21 @@ def get_item(item_id):
         return _attach_item_photos(conn, [row])[0] if row else None
 
 
+def get_stats():
+    """首頁用的統計數字。"""
+    with connect() as conn:
+        def count(sql, *params):
+            return conn.execute(sql, params).fetchone()[0]
+        return {
+            'unclaimed': count("SELECT COUNT(*) FROM items WHERE status = '待認領'"),
+            'claimed': count("SELECT COUNT(*) FROM items WHERE status = '已認領'"),
+            'new_this_week': count("SELECT COUNT(*) FROM items WHERE created_at >= datetime('now', '-7 days')"),
+            'on_auction': count("SELECT COUNT(*) FROM items WHERE auction_price IS NOT NULL AND status = '待認領'"),
+            'sold': count('SELECT COUNT(*) FROM auction_sales'),
+            'posts': count('SELECT COUNT(*) FROM forum_posts'),
+        }
+
+
 def update_status(item_id, status):
     if status not in STATUSES:
         raise ValueError('Invalid item status')

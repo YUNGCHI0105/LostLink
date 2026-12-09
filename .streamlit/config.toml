@@ -1,2 +1,30 @@
 [server]
 maxUploadSize = 5
+
+# 共用設定：字體與圓角（淺色、深色主題都會套用）
+[theme]
+font = "Noto Sans TC:https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800;900&display=swap, sans-serif"
+headingFont = "Noto Sans TC, sans-serif"
+headingFontWeights = [800, 800, 700, 700, 700, 700]
+baseRadius = "0.75rem"
+buttonRadius = "0.6rem"
+
+# 淺色：淺藍 + 白
+[theme.light]
+primaryColor = "#0095F6"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F2F8FF"
+textColor = "#0B2540"
+linkColor = "#0077D9"
+borderColor = "#DCEBFA"
+blueColor = "#0095F6"
+
+# 深色：近黑底 + 亮藍
+[theme.dark]
+primaryColor = "#3DB2FF"
+backgroundColor = "#0A0F17"
+secondaryBackgroundColor = "#141C28"
+textColor = "#E8F1FB"
+linkColor = "#6CC6FF"
+borderColor = "#223047"
+blueColor = "#3DB2FF"
