@@ -11,7 +11,7 @@ from services.database import (
     list_pending_items, is_pending, set_auction, remove_auction, list_auction_items,
     add_order, list_orders, delete_order, confirm_sale, list_sales, utc_to_taipei,
     add_post, add_reply, list_posts, list_replies, search_forum_by_author,
-    delete_post, delete_reply, FORUM_MAX_PHOTOS,
+    delete_post, delete_reply, FORUM_MAX_PHOTOS, ITEM_MAX_PHOTOS,
 )
 from services.storage import save_photo, get_photo_path, remove_photo, ALLOWED_EXTENSIONS
 
@@ -30,11 +30,11 @@ def get_admin_password():
 
 
 
-def save_forum_photos(files):
-    """儲存討論區附件圖片；任何一張失敗就把已存的刪掉並拋出 ValueError。"""
+def save_photos(files, max_photos):
+    """儲存多張上傳圖片；任何一張失敗就把已存的刪掉並拋出 ValueError。"""
     files = list(files or [])
-    if len(files) > FORUM_MAX_PHOTOS:
-        raise ValueError(f'最多只能附 {FORUM_MAX_PHOTOS} 張圖片')
+    if len(files) > max_photos:
+        raise ValueError(f'最多只能附 {max_photos} 張圖片')
     saved = []
     try:
         for f in files:
@@ -44,6 +44,19 @@ def save_forum_photos(files):
             remove_photo(name)
         raise ValueError(f'{f.name}：{exc}') from exc
     return saved
+
+
+def show_item_photos(item):
+    """物品卡片左欄：第一張大圖，其餘以縮圖排在下方。"""
+    paths = [p for p in (get_photo_path(name) for name in item.get('photos') or []) if p]
+    if not paths:
+        st.caption('沒有可顯示的照片')
+        return
+    st.image(str(paths[0]), use_container_width=True)
+    if len(paths) > 1:
+        cols = st.columns(max(len(paths) - 1, 3))
+        for col, path in zip(cols, paths[1:]):
+            col.image(str(path), use_container_width=True)
 
 
 def md_escape(text):
@@ -80,7 +93,7 @@ def submit_forum(author, content, files, post_id=None):
         st.error('請輸入內容或附上圖片。')
         return False
     try:
-        filenames = save_forum_photos(files)
+        filenames = save_photos(files, FORUM_MAX_PHOTOS)
     except ValueError as exc:
         st.error(f'圖片上傳失敗：{exc}')
         return False
@@ -113,7 +126,7 @@ NTHU_LANDMARKS = {
     '資電館': (24.7952, 120.9915),
     '綜合二館': (24.7939, 120.9935),
     '綜合三館': (24.7932, 120.9942),
-    '綜合四館': (24.7925, 120.9950),
+    '綜合四館': (24.7958125, 120.9966875),
     '水木生活中心': (24.7933, 120.9923),
     '風雲樓': (24.7921, 120.9925),
     '小吃部': (24.7929, 120.9914),
@@ -176,26 +189,28 @@ if page == '📷 通報拾獲':
         found_location = st.text_input('拾獲地點 *', value=default_loc, placeholder='例如：圖書館 2 樓', max_chars=200)
         found_date = st.date_input('拾獲日期 *', value=date.today(), max_value=date.today())
         storage_location = st.text_input('最後保管地點 *', placeholder='例如：圖書館 1 樓服務台（或同拾獲地點）', max_chars=200)
-        photo = st.file_uploader('物品照片 *（JPG/JPEG、PNG、WebP，最多 5MB）', type=ALLOWED_EXTENSIONS)
+        photos = st.file_uploader(
+            f'物品照片 *（可一次選多張，最多 {ITEM_MAX_PHOTOS} 張；JPG/JPEG、PNG、WebP，每張 5MB 內；第一張為封面）',
+            type=ALLOWED_EXTENSIONS, accept_multiple_files=True)
         submitted = st.form_submit_button('提交通報', type='primary')
 
     if submitted:
-        if not name.strip() or not found_location.strip() or not storage_location.strip() or photo is None:
+        if not name.strip() or not found_location.strip() or not storage_location.strip() or not photos:
             st.error('請完成所有 * 必填欄位。')
         else:
-            filename = None
+            filenames = []
             try:
-                filename = save_photo(photo)
+                filenames = save_photos(photos, ITEM_MAX_PHOTOS)
                 final_lat, final_lng = st.session_state.selected_coords
                 item_id = add_item(
                     name.strip(), description.strip(), category,
                     found_location.strip(), found_date.isoformat(),
-                    storage_location.strip(), filename,
+                    storage_location.strip(), filenames,
                     lat=final_lat, lng=final_lng
                 )
                 st.success(f'通報成功！案件編號 #{item_id}')
-            except (ValueError, OSError, Exception) as exc:
-                if filename:
+            except Exception as exc:
+                for filename in filenames:
                     remove_photo(filename)
                 st.error(f'儲存失敗：{exc}')
 
@@ -238,11 +253,7 @@ elif page == '🔍 尋找失物':
         with st.container(border=True):
             left, right = st.columns([1, 3])
             with left:
-                path = get_photo_path(item['photo_filename'])
-                if path:
-                    st.image(str(path), use_container_width=True)
-                else:
-                    st.caption('沒有可顯示的照片')
+                show_item_photos(item)
             with right:
                 st.subheader(f"#{item['id']} {item['name']}")
                 st.write(f"**類別：** {item['category']} ｜ **狀態：** {item['status']}")
@@ -323,11 +334,7 @@ elif page == '🛒 二手拍賣':
         with st.container(border=True):
             left, right = st.columns([1, 3])
             with left:
-                path = get_photo_path(item['photo_filename'])
-                if path:
-                    st.image(str(path), use_container_width=True)
-                else:
-                    st.caption('沒有可顯示的照片')
+                show_item_photos(item)
             with right:
                 st.subheader(f"#{item['id']} {item['name']}")
                 st.markdown(f"### NT$ {item['auction_price']}")
@@ -386,9 +393,7 @@ else:
             with st.container(border=True):
                 left, right = st.columns([1, 3])
                 with left:
-                    path = get_photo_path(item['photo_filename'])
-                    if path:
-                        st.image(str(path), use_container_width=True)
+                    show_item_photos(item)
                 with right:
                     st.markdown(f"#### #{item_id} {item['name']}")
                     st.write(f"**狀態：** {item['status']} ｜ **類別：** {item['category']}")
@@ -468,8 +473,7 @@ else:
                                        f"NT$ {order['price']}？成交後此物品會從失物招領刪除，無法復原。")
                             y, n_ = st.columns([1, 5])
                             if y.button('確定成交', key=f"yes_{order['id']}", type='primary'):
-                                photo_filename = confirm_sale(order['id'])
-                                if photo_filename:
+                                for photo_filename in confirm_sale(order['id']):
                                     remove_photo(photo_filename)
                                 st.session_state.pop('confirm_order', None)
                                 st.session_state.admin_flash = f"#{item_id} 已成交，買家：{order['buyer_name']}"

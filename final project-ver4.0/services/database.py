@@ -85,17 +85,55 @@ def init_db():
         )''')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_orders_item ON auction_orders(item_id)')
 
+        # 物品照片（一件物品可有多張）；items.photo_filename 保留為第一張（封面）
+        conn.execute('''CREATE TABLE IF NOT EXISTS item_photos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id INTEGER NOT NULL REFERENCES items(id),
+            filename TEXT NOT NULL
+        )''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_item_photos_item ON item_photos(item_id)')
+
         conn.execute('CREATE INDEX IF NOT EXISTS idx_items_status ON items(status)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_items_category ON items(category)')
 
 
-def add_item(name, description, category, found_location, found_date, storage_location, photo_filename, lat=None, lng=None):
+ITEM_MAX_PHOTOS = 5
+
+
+def add_item(name, description, category, found_location, found_date, storage_location, photo_filenames,
+             lat=None, lng=None):
+    """photo_filenames 可傳單一檔名或檔名清單，第一張作為封面。"""
+    if isinstance(photo_filenames, str):
+        photo_filenames = [photo_filenames]
+    photo_filenames = list(photo_filenames or [])
+    if len(photo_filenames) > ITEM_MAX_PHOTOS:
+        raise ValueError(f'最多只能上傳 {ITEM_MAX_PHOTOS} 張照片')
+    cover = photo_filenames[0] if photo_filenames else None
     with connect() as conn:
         cur = conn.execute('''INSERT INTO items
             (name, description, category, found_location, found_date, storage_location, photo_filename, lat, lng)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-            (name, description, category, found_location, found_date, storage_location, photo_filename, lat, lng))
-        return cur.lastrowid
+            (name, description, category, found_location, found_date, storage_location, cover, lat, lng))
+        item_id = cur.lastrowid
+        conn.executemany('INSERT INTO item_photos (item_id, filename) VALUES (?, ?)',
+                         [(item_id, f) for f in photo_filenames])
+        return item_id
+
+
+def _attach_item_photos(conn, rows):
+    """把 sqlite Row 轉成 dict，並在 item['photos'] 放入所有照片檔名。"""
+    rows = [dict(r) for r in rows]
+    if not rows:
+        return rows
+    ids = [r['id'] for r in rows]
+    marks = ','.join('?' * len(ids))
+    photos = {}
+    for p in conn.execute(f'SELECT item_id, filename FROM item_photos WHERE item_id IN ({marks}) ORDER BY id', ids):
+        photos.setdefault(p['item_id'], []).append(p['filename'])
+    for r in rows:
+        # 舊資料只有 photo_filename，沒有 item_photos 紀錄
+        r['photos'] = photos.get(r['id']) or ([r['photo_filename']] if r.get('photo_filename') else [])
+    return rows
 
 
 def search_items(keyword='', category='全部', status='待認領', found_location=''):
@@ -116,13 +154,13 @@ def search_items(keyword='', category='全部', status='待認領', found_locati
         params.append(f'%{found_location.strip()}%')
     sql += ' ORDER BY created_at DESC, id DESC'
     with connect() as conn:
-        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+        return _attach_item_photos(conn, conn.execute(sql, params).fetchall())
 
 
 def get_item(item_id):
     with connect() as conn:
         row = conn.execute('SELECT * FROM items WHERE id = ?', (item_id,)).fetchone()
-        return dict(row) if row else None
+        return _attach_item_photos(conn, [row])[0] if row else None
 
 
 def update_status(item_id, status):
@@ -157,7 +195,7 @@ def list_pending_items():
             WHERE status = '待認領' AND auction_price IS NULL
               AND created_at <= datetime('now', ?)
             ORDER BY created_at, id''', (f'-{PENDING_DAYS} days',)).fetchall()
-        return [dict(row) for row in rows]
+        return _attach_item_photos(conn, rows)
 
 
 def is_pending(item):
@@ -207,7 +245,7 @@ def list_auction_items(keyword='', category='全部'):
         params.append(category)
     sql += ' ORDER BY i.auction_listed_at DESC, i.id DESC'
     with connect() as conn:
-        return [dict(row) for row in conn.execute(sql, params).fetchall()]
+        return _attach_item_photos(conn, conn.execute(sql, params).fetchall())
 
 
 def add_order(item_id, buyer_name, buyer_phone):
@@ -239,7 +277,7 @@ def delete_order(order_id):
 def confirm_sale(order_id):
     """管理員選定買家成交：寫入成交紀錄，並把物品從失物招領刪除。
 
-    回傳物品的照片檔名，讓呼叫端刪除照片檔。
+    回傳物品所有照片檔名的清單，讓呼叫端刪除照片檔。
     """
     with connect() as conn:
         order = conn.execute('SELECT * FROM auction_orders WHERE id = ?', (order_id,)).fetchone()
@@ -253,9 +291,11 @@ def confirm_sale(order_id):
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
             (item['id'], item['name'], item['category'], order['price'],
              order['buyer_name'], order['buyer_phone'], order['ordered_at'], now_taipei()))
+        photos = _attach_item_photos(conn, [item])[0]['photos']
         conn.execute('DELETE FROM auction_orders WHERE item_id = ?', (item['id'],))
+        conn.execute('DELETE FROM item_photos WHERE item_id = ?', (item['id'],))
         conn.execute('DELETE FROM items WHERE id = ?', (item['id'],))
-        return item['photo_filename']
+        return photos
 
 
 def list_sales():
