@@ -5,8 +5,8 @@ import streamlit as st
 
 from services.database import (
     confirm_sale, delete_order, delete_post, delete_reply, get_item, is_pending, list_auction_items,
-    list_orders, list_pending_items, list_sales, remove_auction, search_forum_by_author, set_auction,
-    update_status, utc_to_taipei,
+    list_orders, list_pending_items, list_sales, remove_auction, search_forum_by_author, search_items,
+    set_auction, update_status, utc_to_taipei,
 )
 from services.storage import remove_photo
 from ui.common import (
@@ -91,7 +91,7 @@ def orders_section(item):
         with st.container(border=True):
             oc1, oc2, oc3, oc4 = st.columns([0.4, 3, 2.5, 2], vertical_alignment='center')
             oc1.write(f'**{n}**')
-            oc2.write(f"{order['buyer_name']}　{order['buyer_phone']}")
+            oc2.write(f"{order['buyer_name']} {order['buyer_phone']}")
             oc3.caption(f"下單 {order['ordered_at']}")
             b1, b2 = oc4.columns(2)
             if b1.button('成交', key=f"sell_{order['id']}", type='primary', width='stretch'):
@@ -113,9 +113,28 @@ def orders_section(item):
                     st.rerun()
 
 
+def all_items_expander():
+    """預設收合的所有物品編號對照清單，點開後可依拾獲日期查看並一鍵帶入案件編號。"""
+    with st.expander('查看所有物品與編號（點此展開）', expanded=False):
+        all_items = search_items(keyword='', category='全部', status='全部', found_location='')
+        if not all_items:
+            st.caption('目前沒有任何物品紀錄。')
+            return
+        sorted_items = sorted(all_items, key=lambda x: (x.get('found_date') or '', x['id']))
+        st.caption(f'共 {len(sorted_items)} 筆物品（依拾獲日期由舊到新排序），點擊「帶入編號」即可開啟管理。')
+        for row in sorted_items:
+            c1, c2, c3, c4 = st.columns([1.1, 2.8, 2.5, 1.4], vertical_alignment='center')
+            c1.write(f"**#{row['id']}**")
+            c2.write(row['name'])
+            c3.caption(f"拾獲：{row['found_date']} · {row['status']} · {row['found_location']}")
+            c4.button('帶入編號', key=f"pick_case_{row['id']}", on_click=open_case,
+                      args=(row['id'],), width='stretch')
+
+
 def case_management():
     section_title('案件管理', 'CASES')
     query = st.text_input('輸入案件編號', key='admin_case_query', placeholder='例如：12 或 #12')
+    all_items_expander()
     query = query.strip().lstrip('#').strip()
     if not query:
         st.caption('輸入案件編號，或從下方清單點「管理」開啟案件。')
