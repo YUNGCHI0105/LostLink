@@ -46,7 +46,8 @@ def report_form(landmark):
         default_loc = '' if landmark == CUSTOM_LOCATION else landmark
         found_location = st.text_input('拾獲地點 *', value=default_loc, placeholder='例如：圖書館 2 樓',
                                        max_chars=200)
-        storage_location = st.text_input('目前保管地點 *', placeholder='例如：圖書館 1 樓服務台（或同拾獲地點）',
+        storage_location = st.text_input('目前保管地點 *', value=default_loc,
+                                         placeholder='例如：圖書館 1 樓服務台（或同拾獲地點）',
                                          max_chars=200)
         description = st.text_area('物品描述', placeholder='顏色、品牌、外觀特徵（請勿公開私密資訊）',
                                    max_chars=1000, height=100)
@@ -86,7 +87,7 @@ def success_panel():
     if not done:
         return False
     with st.container(border=True):
-        st.success(f"通報成功！案件編號 **No.{done['id']}**　感謝你幫「{done['name']}」找主人。")
+        st.success(f"通報成功！案件編號 **No.{done['id']}** 感謝你幫「{done['name']}」找主人。")
         c1, c2, _ = st.columns([1, 1, 2])
         if c1.button('再通報一件', type='primary', width='stretch'):
             del st.session_state.report_done
