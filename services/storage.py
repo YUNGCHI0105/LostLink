@@ -8,6 +8,8 @@ from io import BytesIO
 ROOT = Path(__file__).resolve().parents[1]
 UPLOAD_DIR = Path(os.environ.get('LOSTLINK_UPLOAD_DIR', str(ROOT / 'data' / 'uploads')))
 MAX_SIZE_BYTES = 5 * 1024 * 1024
+# 存檔照片的最長邊。網頁顯示用不到原始解析度，縮小可避免雲端主機記憶體不足。
+MAX_SIDE_PX = 1600
 # Pillow 回報的格式名稱。'MPO' 是多數手機（iPhone、Samsung 等）拍出的 .jpg/.jpeg，
 # 本質上是 JPEG，若不列入會被誤判為不支援的格式。
 ALLOWED_FORMATS = {'JPEG': '.jpg', 'MPO': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}
@@ -29,6 +31,8 @@ def save_photo(uploaded_file):
                 raise ValueError('只接受 JPG/JPEG、PNG 或 WebP 圖片')
             if img.width * img.height > 20_000_000:
                 raise ValueError('圖片解析度過大')
+            # 先縮圖再轉正；JPEG 會直接以較低解析度解碼，大幅減少記憶體用量
+            img.thumbnail((MAX_SIDE_PX, MAX_SIDE_PX), reducing_gap=1.0)
             # 依 EXIF 方向資訊轉正（手機直拍的 JPEG 否則會躺著顯示）
             img = ImageOps.exif_transpose(img)
             cleaned = _to_rgb(img)
