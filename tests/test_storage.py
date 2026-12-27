@@ -53,6 +53,12 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(img.format, 'MPO')
         self.assert_saved_jpeg(storage.save_photo(FakeUpload(buf.getvalue())))
 
+    def test_large_phone_photo_is_shrunk_and_upright(self):
+        exif = Image.Exif()
+        exif[0x0112] = 6  # 手機直拍：像素是橫的，需要轉 90 度
+        data = make_image('JPEG', size=(4032, 3024), exif=exif.tobytes())
+        self.assert_saved_jpeg(storage.save_photo(FakeUpload(data)), size=(1200, 1600))
+
     def test_jpeg_exif_orientation_applied_and_stripped(self):
         exif = Image.Exif()
         exif[0x0112] = 6  # rotate 90 degrees
